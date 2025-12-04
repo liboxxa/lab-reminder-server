@@ -1,0 +1,179 @@
+const mysql = require('mysql2/promise');
+require('dotenv').config();
+
+const pool = mysql.createPool({
+  host: process.env.DB_HOST,
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME,
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0
+});
+
+// 初始化数据库表
+async function initDatabase() {
+  const connection = await pool.getConnection();
+  
+  try {
+    // 创建数据库（如果不存在）
+    await connection.query(`CREATE DATABASE IF NOT EXISTS ${process.env.DB_NAME} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+    await connection.query(`USE ${process.env.DB_NAME}`);
+
+    // 用户表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id VARCHAR(50) PRIMARY KEY,
+        openid VARCHAR(100) UNIQUE NOT NULL,
+        nickname VARCHAR(100),
+        avatar VARCHAR(500),
+        phone VARCHAR(20),
+        default_remind_time VARCHAR(10) DEFAULT '09:00',
+        remind_interval INT DEFAULT 60,
+        max_repeat INT DEFAULT 3,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    // 团队表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS groups_table (
+        id VARCHAR(50) PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        description TEXT,
+        invite_code VARCHAR(10) UNIQUE,
+        created_by VARCHAR(50),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    // 团队成员表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS group_members (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        group_id VARCHAR(50) NOT NULL,
+        user_id VARCHAR(50) NOT NULL,
+        role ENUM('admin', 'member') DEFAULT 'member',
+        joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY unique_member (group_id, user_id)
+      )
+    `);
+
+    // 菌种表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS strains (
+        id VARCHAR(50) PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        description TEXT,
+        source VARCHAR(200),
+        storage_location VARCHAR(200),
+        conditions JSON,
+        is_shared BOOLEAN DEFAULT FALSE,
+        group_id VARCHAR(50),
+        created_by VARCHAR(50),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    // 实验表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS experiments (
+        id VARCHAR(50) PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        type VARCHAR(50),
+        description TEXT,
+        template_id VARCHAR(50),
+        status ENUM('ongoing', 'completed', 'terminated') DEFAULT 'ongoing',
+        start_date DATE NOT NULL,
+        is_shared BOOLEAN DEFAULT FALSE,
+        group_id VARCHAR(50),
+        created_by VARCHAR(50),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    // 实验-菌种关联表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS experiment_strains (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        experiment_id VARCHAR(50) NOT NULL,
+        strain_id VARCHAR(50) NOT NULL,
+        UNIQUE KEY unique_exp_strain (experiment_id, strain_id)
+      )
+    `);
+
+    // 提醒计划表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS reminders (
+        id VARCHAR(50) PRIMARY KEY,
+        experiment_id VARCHAR(50) NOT NULL,
+        day_type ENUM('day', 'hour') DEFAULT 'day',
+        day_num INT NOT NULL,
+        remind_time VARCHAR(10),
+        content TEXT,
+        need_photo BOOLEAN DEFAULT FALSE,
+        status ENUM('pending', 'done', 'skipped') DEFAULT 'pending',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
+    // 操作日志表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS operation_logs (
+        id VARCHAR(50) PRIMARY KEY,
+        experiment_id VARCHAR(50),
+        strain_id VARCHAR(50),
+        reminder_id VARCHAR(50),
+        content TEXT,
+        images JSON,
+        operated_by VARCHAR(50),
+        operated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
+    // 模板表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS templates (
+        id VARCHAR(50) PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        type VARCHAR(50),
+        steps JSON,
+        total_days INT DEFAULT 0,
+        is_system BOOLEAN DEFAULT FALSE,
+        created_by VARCHAR(50),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+
+    // 提醒任务队列表（用于定时发送）
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS reminder_queue (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id VARCHAR(50) NOT NULL,
+        experiment_id VARCHAR(50) NOT NULL,
+        reminder_id VARCHAR(50) NOT NULL,
+        scheduled_time DATETIME NOT NULL,
+        title VARCHAR(200),
+        content TEXT,
+        status ENUM('pending', 'sent', 'failed') DEFAULT 'pending',
+        retry_count INT DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_scheduled_time (scheduled_time),
+        INDEX idx_status (status)
+      )
+    `);
+
+    console.log('✅ 数据库表初始化成功');
+  } catch (error) {
+    console.error('❌ 数据库初始化失败:', error);
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+module.exports = { pool, initDatabase };
