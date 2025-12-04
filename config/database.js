@@ -148,7 +148,21 @@ async function initDatabase() {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
-
+          // 试剂表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS reagents (
+        id VARCHAR(50) PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        description TEXT,
+        unit VARCHAR(20),
+        stock_amount DECIMAL(10,2),
+        is_shared BOOLEAN DEFAULT FALSE,
+        group_id VARCHAR(50),
+        created_by VARCHAR(50),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
     // 提醒任务队列表（用于定时发送）
     await connection.query(`
       CREATE TABLE IF NOT EXISTS reminder_queue (

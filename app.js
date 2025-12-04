@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const reagentRoutes = require('./routes/reagent');
 const bodyParser = require('body-parser');
 require('dotenv').config();
 
@@ -33,6 +34,7 @@ app.use('/api/strains', strainRoutes);
 app.use('/api/experiments', experimentRoutes);
 app.use('/api/templates', templateRoutes);
 app.use('/api/groups', groupRoutes);
+app.use('/api/reagents', reagentRoutes);
 
 // 健康检查
 app.get('/api/health', (req, res) => {

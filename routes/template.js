@@ -1,97 +1,39 @@
+// routes/template.js
 const express = require('express');
 const { pool } = require('../config/database');
 const authMiddleware = require('../middleware/auth');
 
 const router = express.Router();
 
-// 获取模板列表
+/**
+ * 获取模板列表（只返回当前用户自定义模板）
+ * 实验类型 type 由用户在创建模板时填写
+ */
 router.get('/', authMiddleware, async (req, res) => {
   try {
-    // 系统模板
-    const systemTemplates = [
-      {
-        id: 'sys_1',
-        name: '涂布培养（标准）',
-        type: '涂布培养',
-        isSystem: true,
-        totalDays: 5,
-        stepsCount: 3,
-        steps: [
-          { dayType: 'day', dayNum: 0, time: '09:00', content: '涂布平板', needPhoto: true },
-          { dayType: 'day', dayNum: 3, time: '09:00', content: '检查涂布情况', needPhoto: true },
-          { dayType: 'day', dayNum: 5, time: '09:00', content: '观察菌落，准备划线', needPhoto: true }
-        ]
-      },
-      {
-        id: 'sys_2',
-        name: '甲醇诱导（24h）',
-        type: '甲醇诱导',
-        isSystem: true,
-        totalDays: 1,
-        stepsCount: 2,
-        steps: [
-          { dayType: 'hour', dayNum: 0, time: '09:00', content: '加入甲醇开始诱导', needPhoto: false },
-          { dayType: 'hour', dayNum: 24, time: '09:00', content: '取出样品，结束诱导', needPhoto: true }
-        ]
-      },
-      {
-        id: 'sys_3',
-        name: '划线培养',
-        type: '划线培养',
-        isSystem: true,
-        totalDays: 3,
-        stepsCount: 2,
-        steps: [
-          { dayType: 'day', dayNum: 0, time: '09:00', content: '划线接种', needPhoto: true },
-          { dayType: 'day', dayNum: 3, time: '09:00', content: '检查单菌落生长情况', needPhoto: true }
-        ]
-      },
-      {
-        id: 'sys_4',
-        name: '液体培养（过夜）',
-        type: '液体培养',
-        isSystem: true,
-        totalDays: 1,
-        stepsCount: 2,
-        steps: [
-          { dayType: 'hour', dayNum: 0, time: '18:00', content: '接种液体培养基', needPhoto: false },
-          { dayType: 'hour', dayNum: 16, time: '10:00', content: '检查OD值，收菌或传代', needPhoto: false }
-        ]
-      },
-      {
-        id: 'sys_5',
-        name: '转化实验',
-        type: '转化实验',
-        isSystem: true,
-        totalDays: 2,
-        stepsCount: 3,
-        steps: [
-          { dayType: 'day', dayNum: 0, time: '09:00', content: '转化操作，涂板', needPhoto: true },
-          { dayType: 'day', dayNum: 1, time: '09:00', content: '检查转化子', needPhoto: true },
-          { dayType: 'day', dayNum: 2, time: '09:00', content: '挑取单克隆，接种', needPhoto: true }
-        ]
-      }
-    ];
-
-    // 用户自定义模板
     const [userTemplates] = await pool.query(
       'SELECT * FROM templates WHERE created_by = ? ORDER BY created_at DESC',
       [req.user.id]
     );
 
     const myTemplates = userTemplates.map(t => {
-      // 安全地处理 steps 字段
       let steps = [];
       if (t.steps) {
         if (typeof t.steps === 'string') {
           try {
             steps = JSON.parse(t.steps);
           } catch (e) {
-            console.error('解析模板steps失败:', e);
+            console.error('解析模板steps失败:', e, 'template id:', t.id);
             steps = [];
           }
-        } else {
+        } else if (Array.isArray(t.steps)) {
           steps = t.steps;
+        } else {
+          try {
+            steps = JSON.parse(JSON.stringify(t.steps));
+          } catch (e) {
+            steps = [];
+          }
         }
       }
 
@@ -102,14 +44,14 @@ router.get('/', authMiddleware, async (req, res) => {
         isSystem: false,
         totalDays: t.total_days,
         stepsCount: steps.length,
-        steps: steps
+        steps
       };
     });
 
     res.json({
       code: 0,
       data: {
-        systemTemplates,
+        systemTemplates: [],  // 不再使用系统预设模板
         myTemplates
       }
     });
@@ -122,17 +64,9 @@ router.get('/', authMiddleware, async (req, res) => {
   }
 });
 
-// 获取模板详情
+/** 获取模板详情 */
 router.get('/:id', authMiddleware, async (req, res) => {
   try {
-    // 检查是否是系统模板
-    if (req.params.id.startsWith('sys_')) {
-      return res.json({
-        code: 0,
-        message: '请从列表获取系统模板'
-      });
-    }
-
     const [templates] = await pool.query(
       'SELECT * FROM templates WHERE id = ?',
       [req.params.id]
@@ -145,31 +79,36 @@ router.get('/:id', authMiddleware, async (req, res) => {
       });
     }
 
-    const template = templates[0];
-
-    // 安全处理 steps
+    const t = templates[0];
     let steps = [];
-    if (template.steps) {
-      if (typeof template.steps === 'string') {
+    if (t.steps) {
+      if (typeof t.steps === 'string') {
         try {
-          steps = JSON.parse(template.steps);
+          steps = JSON.parse(t.steps);
         } catch (e) {
-          console.error('解析steps失败:', e);
+          console.error('解析模板steps失败:', e, 'template id:', t.id);
+          steps = [];
         }
+      } else if (Array.isArray(t.steps)) {
+        steps = t.steps;
       } else {
-        steps = template.steps;
+        try {
+          steps = JSON.parse(JSON.stringify(t.steps));
+        } catch (e) {
+          steps = [];
+        }
       }
     }
 
     res.json({
       code: 0,
       data: {
-        id: template.id,
-        name: template.name,
-        type: template.type,
+        id: t.id,
+        name: t.name,
+        type: t.type,
         isSystem: false,
-        totalDays: template.total_days,
-        steps: steps
+        totalDays: t.total_days,
+        steps
       }
     });
   } catch (error) {
@@ -181,7 +120,7 @@ router.get('/:id', authMiddleware, async (req, res) => {
   }
 });
 
-// 创建模板
+/** 创建模板 */
 router.post('/', authMiddleware, async (req, res) => {
   const { name, type, steps } = req.body;
 
@@ -192,7 +131,7 @@ router.post('/', authMiddleware, async (req, res) => {
     });
   }
 
-  if (!steps || steps.length === 0) {
+  if (!steps || !steps.length) {
     return res.status(400).json({
       code: 400,
       message: '请至少添加一个步骤'
@@ -200,7 +139,7 @@ router.post('/', authMiddleware, async (req, res) => {
   }
 
   try {
-    const templateId = 'tpl_' + Date.now();
+    const tplId = 'tpl_' + Date.now();
 
     // 计算总天数
     let totalDays = 0;
@@ -217,7 +156,7 @@ router.post('/', authMiddleware, async (req, res) => {
       `INSERT INTO templates (id, name, type, steps, total_days, created_by)
        VALUES (?, ?, ?, ?, ?, ?)`,
       [
-        templateId,
+        tplId,
         name,
         type || '',
         JSON.stringify(steps),
@@ -228,8 +167,8 @@ router.post('/', authMiddleware, async (req, res) => {
 
     res.json({
       code: 0,
-      message: '创建成功',
-      data: { id: templateId }
+      message: '创建模板成功',
+      data: { id: tplId }
     });
   } catch (error) {
     console.error('创建模板失败:', error);
@@ -240,14 +179,13 @@ router.post('/', authMiddleware, async (req, res) => {
   }
 });
 
-// 更新模板
+/** 更新模板 */
 router.put('/:id', authMiddleware, async (req, res) => {
   const { name, type, steps } = req.body;
 
   try {
-    // 计算总天数
     let totalDays = 0;
-    if (steps) {
+    if (steps && steps.length) {
       steps.forEach(step => {
         if (step.dayType === 'day' && step.dayNum > totalDays) {
           totalDays = step.dayNum;
@@ -273,7 +211,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
 
     res.json({
       code: 0,
-      message: '更新成功'
+      message: '更新模板成功'
     });
   } catch (error) {
     console.error('更新模板失败:', error);
@@ -284,7 +222,7 @@ router.put('/:id', authMiddleware, async (req, res) => {
   }
 });
 
-// 删除模板
+/** 删除模板 */
 router.delete('/:id', authMiddleware, async (req, res) => {
   try {
     await pool.query(
@@ -294,7 +232,7 @@ router.delete('/:id', authMiddleware, async (req, res) => {
 
     res.json({
       code: 0,
-      message: '删除成功'
+      message: '删除模板成功'
     });
   } catch (error) {
     console.error('删除模板失败:', error);
