@@ -3,7 +3,30 @@ const { pool } = require('../config/database');
 const authMiddleware = require('../middleware/auth');
 
 const router = express.Router();
+// 格式化日期为 YYYY-MM-DD（本地时间）
+function formatDateLocal(date) {
+  if (!date) return '';
+  // MySQL DATE 字段通常是字符串 'YYYY-MM-DD'，直接返回即可
+  if (typeof date === 'string' && date.length === 10) return date;
 
+  const d = new Date(date);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+// 格式化日期时间为 YYYY-MM-DD HH:mm（本地时间）
+function formatDateTimeLocal(date) {
+  if (!date) return '';
+  const d = new Date(date);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${day} ${hh}:${mm}`;
+}
 // 获取实验列表
 router.get('/', authMiddleware, async (req, res) => {
   const { tab = 'ongoing', keyword = '' } = req.query;
@@ -49,14 +72,14 @@ router.get('/', authMiddleware, async (req, res) => {
         type: e.type,
         description: e.description,
         status: e.status,
-        startDate: e.start_date,
+        startDate: formatDateLocal(e.start_date),          // 格式化为 YYYY-MM-DD
         currentDay,
         isShared: e.is_shared === 1,
         groupId: e.group_id,
         strainNames: e.strain_names || '',
         createdBy: e.created_by,
         creatorName: e.creator_name,
-        createdAt: e.created_at
+        createdAt: formatDateTimeLocal(e.created_at)       // 格式化为 YYYY-MM-DD HH:mm
       };
     });
 
@@ -283,13 +306,13 @@ router.get('/:id', authMiddleware, async (req, res) => {
         type: experiment.type,
         description: experiment.description,
         status: experiment.status,
-        startDate: experiment.start_date,
+        startDate: formatDateLocal(experiment.start_date),
         currentDay,
         isShared: experiment.is_shared === 1,
         groupId: experiment.group_id,
         createdBy: experiment.created_by,
         creatorName: experiment.creator_name,
-        createdAt: experiment.created_at,
+        createdAt: formatDateTimeLocal(experiment.created_at),
         totalReminders: reminders.length,
         completedCount,
         strains: strains.map(s => ({
