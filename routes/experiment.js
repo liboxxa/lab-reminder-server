@@ -163,7 +163,7 @@ router.get('/today-tasks', authMiddleware, async (req, res) => {
             reminderId: reminder.id,
             title: reminder.content,
             experimentName: exp.name,
-            strainName: exp.strain_names || '未关联菌种',
+            strainName: exp.strain_names || '',
             time: reminder.remind_time || '09:00',
             needPhoto: reminder.need_photo === 1,
             status: reminder.status
@@ -290,7 +290,7 @@ router.get('/:id', authMiddleware, async (req, res) => {
             images: images,
             operatedBy: l.operated_by,
             operatorName: l.operator_name,
-            operatedAt: l.operated_at
+            operatedAt: formatDateTimeLocal(l.operated_at)
           };
         })
       };
