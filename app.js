@@ -1,6 +1,8 @@
 const express = require('express');
 const cors = require('cors');
 const reagentRoutes = require('./routes/reagent');
+const uploadRoutes = require('./routes/upload');
+const path = require('path');
 const bodyParser = require('body-parser');
 require('dotenv').config();
 
@@ -21,6 +23,8 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(bodyParser.json({ limit: '10mb' }));
 app.use(bodyParser.urlencoded({ extended: true, limit: '10mb' }));
+app.use('/public', express.static(path.join(__dirname, 'public')));
+app.use('/api/upload', uploadRoutes);
 
 // 请求日志
 app.use((req, res, next) => {

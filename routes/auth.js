@@ -216,7 +216,37 @@ router.get('/userinfo', authMiddleware, async (req, res) => {
     });
   }
 });
+// 更新个人资料（昵称 / 头像）
+router.put('/profile', authMiddleware, async (req, res) => {
+  const { nickname, avatar } = req.body;
 
+  try {
+    // nickname 必填，avatar 可选（如果你暂时不改头像，可以不传）
+    const [users] = await pool.query(
+      'SELECT * FROM users WHERE id = ?',
+      [req.user.id]
+    );
+    if (!users.length) {
+      return res.status(404).json({ code: 404, message: '用户不存在' });
+    }
+
+    const current = users[0];
+
+    await pool.query(
+      'UPDATE users SET nickname = ?, avatar = ? WHERE id = ?',
+      [
+        nickname || current.nickname,
+        avatar || current.avatar,
+        req.user.id
+      ]
+    );
+
+    res.json({ code: 0, message: '资料已更新' });
+  } catch (error) {
+    console.error('更新个人资料失败:', error);
+    res.status(500).json({ code: 500, message: '更新个人资料失败' });
+  }
+});
 // 更新用户设置
 router.put('/settings', authMiddleware, async (req, res) => {
   const { defaultRemindTime, remindInterval, maxRepeat } = req.body;

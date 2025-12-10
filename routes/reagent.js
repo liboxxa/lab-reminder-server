@@ -4,7 +4,17 @@ const { pool } = require('../config/database');
 const authMiddleware = require('../middleware/auth');
 
 const router = express.Router();
-
+// 格式化日期时间为 YYYY-MM-DD HH:mm（本地时间）
+function formatDateTimeLocal(date) {
+  if (!date) return '';
+  const d = new Date(date);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${day} ${hh}:${mm}`;
+}
 /**
  * 获取试剂列表
  * 支持 keyword 搜索，支持 mine / shared / all 三种视图
@@ -53,7 +63,7 @@ router.get('/', authMiddleware, async (req, res) => {
         groupId: r.group_id,
         createdBy: r.created_by,
         creatorName: r.creator_name,
-        createdAt: r.created_at
+        createdAt: formatDateTimeLocal(r.created_at)
       }))
     });
   } catch (err) {

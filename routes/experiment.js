@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool } = require('../config/database');
 const authMiddleware = require('../middleware/auth');
-
+const xlsx = require('node-xlsx');
 const router = express.Router();
 // 格式化日期为 YYYY-MM-DD（本地时间）
 function formatDateLocal(date) {
@@ -35,14 +35,18 @@ router.get('/', authMiddleware, async (req, res) => {
   try {
     let sql = `
       SELECT e.*, u.nickname as creator_name,
+             g.name as group_name,
              GROUP_CONCAT(s.name) as strain_names
       FROM experiments e
       LEFT JOIN users u ON e.created_by = u.id
+      LEFT JOIN groups_table g ON e.group_id = g.id
       LEFT JOIN experiment_strains es ON e.id = es.experiment_id
       LEFT JOIN strains s ON es.strain_id = s.id
-      WHERE (e.created_by = ? OR e.is_shared = 1)
+      LEFT JOIN group_members gm ON e.group_id = gm.group_id
+        AND gm.user_id = ?
+      WHERE (e.created_by = ? OR (e.is_shared = 1 AND gm.user_id IS NOT NULL))
     `;
-    const params = [userId];
+    const params = [userId, userId];
 
     if (tab === 'ongoing') {
       sql += ' AND e.status = "ongoing"';
@@ -95,7 +99,55 @@ router.get('/', authMiddleware, async (req, res) => {
     });
   }
 });
+// 导出实验数据为 Excel
+router.get('/export', authMiddleware, async (req, res) => {
+  const userId = req.user.id;
 
+  try {
+    // 1. 查询该用户所有相关实验（自己创建 + 参与共享）
+    const [experiments] = await pool.query(`
+      SELECT e.name, e.type, e.status, e.start_date,
+             u.nickname as creator_name,
+             GROUP_CONCAT(s.name) as strain_names
+      FROM experiments e
+      LEFT JOIN users u ON e.created_by = u.id
+      LEFT JOIN experiment_strains es ON e.id = es.experiment_id
+      LEFT JOIN strains s ON es.strain_id = s.id
+      LEFT JOIN group_members gm ON e.group_id = gm.group_id AND gm.user_id = ?
+      WHERE (e.created_by = ? OR (e.is_shared = 1 AND gm.user_id IS NOT NULL))
+      GROUP BY e.id
+      ORDER BY e.start_date DESC
+    `, [userId, userId]);
+
+    // 2. 构建 Excel 数据
+    const data = [
+      ['实验名称', '类型', '状态', '开始日期', '创建人', '使用菌种'] // 表头
+    ];
+
+    experiments.forEach(e => {
+      data.push([
+        e.name,
+        e.type,
+        e.status === 'ongoing' ? '进行中' : (e.status === 'completed' ? '已完成' : '已终止'),
+        formatDateLocal(e.start_date),
+        e.creator_name,
+        e.strain_names || '-'
+      ]);
+    });
+
+    // 3. 生成 Buffer
+    const buffer = xlsx.build([{ name: '实验记录', data: data }]);
+
+    // 4. 设置响应头，直接返回文件流
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename=experiments.xlsx');
+    res.send(buffer);
+
+  } catch (error) {
+    console.error('导出失败:', error);
+    res.status(500).json({ code: 500, message: '导出失败' });
+  }
+});
 // 获取今日待办
 router.get('/today-tasks', authMiddleware, async (req, res) => {
   const userId = req.user.id;
@@ -369,7 +421,18 @@ router.post('/', authMiddleware, async (req, res) => {
         req.user.id
       ]
     );
+    let memberIds = [req.user.id];   // 默认至少包含创建者
 
+    if (isShared && groupId) {
+      const [members] = await connection.query(
+        'SELECT user_id FROM group_members WHERE group_id = ?',
+       [groupId]
+      );
+      const ids = members.map(m => m.user_id);
+     if (ids.length) {
+        memberIds = Array.from(new Set(ids.concat(req.user.id))); // 去重
+      }
+    }
     // 关联菌种
     if (strainIds && strainIds.length > 0) {
       for (const strainId of strainIds) {
@@ -380,50 +443,48 @@ router.post('/', authMiddleware, async (req, res) => {
       }
     }
 
-        // 创建提醒
-    if (reminders && reminders.length > 0) {
-      for (const reminder of reminders) {
-        const reminderId = 'rem_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-        
-        await connection.query(
-          `INSERT INTO reminders (id, experiment_id, day_type, day_num, remind_time, content, need_photo)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [
-            reminderId,
-            experimentId,
-            reminder.dayType || 'day',
-            reminder.dayNum,
-            reminder.time || '09:00',
-            reminder.content,
-            reminder.needPhoto ? 1 : 0
-          ]
-        );
-
-        // 计算提醒时间
-        const reminderDate = new Date(startDate);
-        if (reminder.dayType === 'day') {
-          reminderDate.setDate(reminderDate.getDate() + reminder.dayNum);
-          const [hours, minutes] = (reminder.time || '09:00').split(':');
-          reminderDate.setHours(parseInt(hours), parseInt(minutes), 0, 0);
-        } else {
-          reminderDate.setHours(reminderDate.getHours() + reminder.dayNum);
-        }
-
-        // 无论时间早晚，都入队，由调度器判断是否该发送
-        await connection.query(
-          `INSERT INTO reminder_queue (user_id, experiment_id, reminder_id, scheduled_time, title, content)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [
-            req.user.id,
-            experimentId,
-            reminderId,
-            reminderDate,
-            `${name} - 实验提醒`,
-            reminder.content
-          ]
-        );
-      }
+    // 创建提醒
+if (reminders && reminders.length > 0) {
+  // 先确定需要提醒的用户（创建者 + 团队其他成员）
+  let memberIds = [req.user.id];
+  if (isShared && groupId) {
+    const [members] = await connection.query(
+      'SELECT user_id FROM group_members WHERE group_id = ?',
+      [groupId]
+    );
+    const ids = members.map(m => m.user_id);
+    if (ids.length) {
+      memberIds = Array.from(new Set(ids.concat(req.user.id)));
     }
+  }
+
+  for (const reminder of reminders) {
+    const reminderId = 'rem_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+
+    await connection.query(
+      `INSERT INTO reminders (id, experiment_id, day_type, day_num, remind_time, content, need_photo)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [reminderId, experimentId, reminder.dayType || 'day', reminder.dayNum, reminder.time || '09:00', reminder.content, reminder.needPhoto ? 1 : 0]
+    );
+
+    const reminderDate = new Date(startDate);
+    if (reminder.dayType === 'day') {
+      reminderDate.setDate(reminderDate.getDate() + reminder.dayNum);
+      const [hours, minutes] = (reminder.time || '09:00').split(':');
+      reminderDate.setHours(parseInt(hours), parseInt(minutes), 0, 0);
+    } else {
+      reminderDate.setHours(reminderDate.getHours() + reminder.dayNum);
+    }
+
+    for (const uid of memberIds) {
+      await connection.query(
+        `INSERT INTO reminder_queue (user_id, experiment_id, reminder_id, scheduled_time, title, content)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [uid, experimentId, reminderId, reminderDate, `${name} - 实验提醒`, reminder.content]
+      );
+    }
+  }
+}
 
     await connection.commit();
 
