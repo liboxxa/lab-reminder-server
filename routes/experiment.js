@@ -69,7 +69,9 @@ router.get('/', authMiddleware, async (req, res) => {
       const startDate = new Date(e.start_date);
       const diffTime = today - startDate;
       const currentDay = Math.max(0, Math.floor(diffTime / (1000 * 60 * 60 * 24)));
-
+      // 新增：判断是否是所有者、获取共享团队名称
+      const isOwner = e.created_by === userId;
+      const sharedGroupName = e.is_shared === 1 ? (e.group_name || '未知团队') : '';
       return {
         id: e.id,
         name: e.name,
@@ -79,6 +81,9 @@ router.get('/', authMiddleware, async (req, res) => {
         startDate: formatDateLocal(e.start_date),          // 格式化为 YYYY-MM-DD
         currentDay,
         isShared: e.is_shared === 1,
+        // 新增这几个字段传给前端
+        sharedGroupName,
+        isOwner,
         groupId: e.group_id,
         strainNames: e.strain_names || '',
         createdBy: e.created_by,
