@@ -37,7 +37,7 @@ router.post('/avatar', authMiddleware, upload.single('file'), (req, res) => {
   // 也可以让前端只存相对路径，这里为了方便直接存绝对路径
   // 注意：req.protocol + '://' + req.get('host') 在反向代理下可能不准，
   // 建议直接用你的域名常量，或者让前端拼
-  const fileUrl = `/public/uploads/avatars/${req.file.filename}`;
+  const fileUrl = `https://aixlab.online/public/uploads/avatars/${req.file.filename}`;
 
   res.json({
     code: 0,

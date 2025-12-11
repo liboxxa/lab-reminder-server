@@ -219,32 +219,38 @@ router.get('/userinfo', authMiddleware, async (req, res) => {
 // 更新个人资料（昵称 / 头像）
 router.put('/profile', authMiddleware, async (req, res) => {
   const { nickname, avatar } = req.body;
+  const userId = req.user.id;
 
   try {
-    // nickname 必填，avatar 可选（如果你暂时不改头像，可以不传）
-    const [users] = await pool.query(
-      'SELECT * FROM users WHERE id = ?',
-      [req.user.id]
-    );
-    if (!users.length) {
-      return res.status(404).json({ code: 404, message: '用户不存在' });
+    // 动态构建 SQL，只更新传了的字段
+    let updates = [];
+    let params = [];
+
+    if (nickname !== undefined) {
+      updates.push('nickname = ?');
+      params.push(nickname);
     }
 
-    const current = users[0];
+    if (avatar !== undefined) {
+      updates.push('avatar = ?');
+      params.push(avatar);
+    }
+
+    if (updates.length === 0) {
+      return res.json({ code: 0, message: '无须更新' });
+    }
+
+    params.push(userId); // WHERE id = ? 的参数
 
     await pool.query(
-      'UPDATE users SET nickname = ?, avatar = ? WHERE id = ?',
-      [
-        nickname || current.nickname,
-        avatar || current.avatar,
-        req.user.id
-      ]
+      `UPDATE users SET ${updates.join(', ')} WHERE id = ?`,
+      params
     );
 
     res.json({ code: 0, message: '资料已更新' });
   } catch (error) {
     console.error('更新个人资料失败:', error);
-    res.status(500).json({ code: 500, message: '更新个人资料失败' });
+    res.status(500).json({ code: 500, message: '更新失败' });
   }
 });
 // 更新用户设置
