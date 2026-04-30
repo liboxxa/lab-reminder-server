@@ -39,6 +39,7 @@ app.use('/api/experiments', experimentRoutes);
 app.use('/api/templates', templateRoutes);
 app.use('/api/groups', groupRoutes);
 app.use('/api/reagents', reagentRoutes);
+app.use('/api/reagent-libraries', require('./routes/reagentLibrary'));
 
 // 健康检查
 app.get('/api/health', (req, res) => {

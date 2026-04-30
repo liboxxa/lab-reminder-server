@@ -148,7 +148,33 @@ async function initDatabase() {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
-          // 试剂表
+
+    // 试剂库表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS reagent_libraries (
+        id VARCHAR(50) PRIMARY KEY,
+        name VARCHAR(100) NOT NULL,
+        description TEXT,
+        invite_code VARCHAR(10) UNIQUE,
+        created_by VARCHAR(50),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    // 试剂库成员表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS reagent_library_members (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        library_id VARCHAR(50) NOT NULL,
+        user_id VARCHAR(50) NOT NULL,
+        role ENUM('admin', 'member') DEFAULT 'member',
+        joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY unique_lib_member (library_id, user_id)
+      )
+    `);
+
+    // 试剂表
     await connection.query(`
       CREATE TABLE IF NOT EXISTS reagents (
         id VARCHAR(50) PRIMARY KEY,
@@ -156,13 +182,24 @@ async function initDatabase() {
         description TEXT,
         unit VARCHAR(20),
         stock_amount DECIMAL(10,2),
-        is_shared BOOLEAN DEFAULT FALSE,
-        group_id VARCHAR(50),
+        library_id VARCHAR(50) NOT NULL,
         created_by VARCHAR(50),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       )
     `);
+
+    // 补充更新试剂表：如果存在老的 is_shared 和 group_id 字段，则将其删除
+    try {
+      await connection.query('ALTER TABLE reagents DROP COLUMN is_shared, DROP COLUMN group_id');
+      console.log('✅ 已清理试剂表无用的 is_shared 和 group_id 字段');
+    } catch (err) {
+      // 字段不存在等报错忽略
+    }
+    // 确保旧表也有 library_id
+    try {
+      await connection.query('ALTER TABLE reagents ADD COLUMN library_id VARCHAR(50)');
+    } catch (err) {}
     // 提醒任务队列表（用于定时发送）
     await connection.query(`
       CREATE TABLE IF NOT EXISTS reminder_queue (
