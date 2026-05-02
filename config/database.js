@@ -117,9 +117,17 @@ async function initDatabase() {
         content TEXT,
         need_photo BOOLEAN DEFAULT FALSE,
         status ENUM('pending', 'done', 'skipped') DEFAULT 'pending',
+        reagent_usages JSON,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
+
+    // 旧表补充字段
+    try {
+      await connection.query('ALTER TABLE reminders ADD COLUMN reagent_usages JSON');
+    } catch (err) {
+      // 字段已存在等报错忽略
+    }
 
     // 操作日志表
     await connection.query(`
@@ -188,6 +196,41 @@ async function initDatabase() {
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       )
     `);
+
+    // 试剂使用/入库记录表
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS reagent_actions (
+        id VARCHAR(50) PRIMARY KEY,
+        library_id VARCHAR(50) NOT NULL,
+        reagent_id VARCHAR(50),
+        action ENUM('use', 'restock', 'adjust', 'create') NOT NULL,
+        amount DECIMAL(10,2),
+        unit VARCHAR(20),
+        before_stock DECIMAL(10,2),
+        after_stock DECIMAL(10,2),
+        experiment_id VARCHAR(50),
+        reminder_id VARCHAR(50),
+        step_index INT,
+        step_name VARCHAR(200),
+        user_id VARCHAR(50),
+        note TEXT,
+        source VARCHAR(20),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_reagent_actions_library (library_id),
+        INDEX idx_reagent_actions_reagent (reagent_id),
+        INDEX idx_reagent_actions_experiment (experiment_id),
+        INDEX idx_reagent_actions_reminder (reminder_id),
+        INDEX idx_reagent_actions_action (action),
+        INDEX idx_reagent_actions_created_at (created_at)
+      )
+    `);
+
+    try {
+      await connection.query('ALTER TABLE reagent_actions ADD COLUMN reminder_id VARCHAR(50)');
+      await connection.query('CREATE INDEX idx_reagent_actions_reminder ON reagent_actions (reminder_id)');
+    } catch (err) {
+      // 字段已存在等报错忽略
+    }
 
     // 补充更新试剂表：如果存在老的 is_shared 和 group_id 字段，则将其删除
     try {
