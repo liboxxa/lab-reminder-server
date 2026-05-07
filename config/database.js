@@ -190,6 +190,8 @@ async function initDatabase() {
         description TEXT,
         unit VARCHAR(20),
         stock_amount DECIMAL(10,2),
+        is_deleted TINYINT(1) DEFAULT 0,
+        deleted_at TIMESTAMP NULL,
         library_id VARCHAR(50) NOT NULL,
         created_by VARCHAR(50),
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -242,6 +244,13 @@ async function initDatabase() {
     // 确保旧表也有 library_id
     try {
       await connection.query('ALTER TABLE reagents ADD COLUMN library_id VARCHAR(50)');
+    } catch (err) {}
+    // 软删除字段
+    try {
+      await connection.query('ALTER TABLE reagents ADD COLUMN is_deleted TINYINT(1) DEFAULT 0');
+    } catch (err) {}
+    try {
+      await connection.query('ALTER TABLE reagents ADD COLUMN deleted_at TIMESTAMP NULL');
     } catch (err) {}
     // 提醒任务队列表（用于定时发送）
     await connection.query(`

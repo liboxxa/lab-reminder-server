@@ -19,6 +19,9 @@ const groupRoutes = require('./routes/group');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Disable ETag to avoid 304 for dynamic APIs
+app.set('etag', false);
+
 // 中间件
 app.use(cors());
 app.use(bodyParser.json({ limit: '10mb' }));

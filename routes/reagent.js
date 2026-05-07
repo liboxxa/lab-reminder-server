@@ -43,6 +43,13 @@ function parseNumber(value) {
   return null;
 }
 
+function normalizeQueryValue(value) {
+  if (value === undefined || value === null) return '';
+  const normalized = String(value).trim();
+  if (!normalized || normalized === 'undefined' || normalized === 'null') return '';
+  return normalized;
+}
+
 async function ensureLibraryAccess(libraryId, userId) {
   const [membership] = await pool.query(
     'SELECT id FROM reagent_library_members WHERE library_id = ? AND user_id = ?',
@@ -74,7 +81,7 @@ router.get('/', authMiddleware, async (req, res) => {
       SELECT r.*, u.nickname as creator_name
       FROM reagents r
       LEFT JOIN users u ON r.created_by = u.id
-      WHERE r.library_id = ?
+      WHERE r.library_id = ? AND r.is_deleted = 0
     `;
     const params = [libraryId];
 
@@ -133,7 +140,7 @@ router.get('/export', authMiddleware, async (req, res) => {
       SELECT r.*, u.nickname as creator_name
       FROM reagents r
       LEFT JOIN users u ON r.created_by = u.id
-      WHERE r.library_id = ?
+      WHERE r.library_id = ? AND r.is_deleted = 0
     `;
     const params = [libraryId];
 
@@ -187,41 +194,96 @@ router.post('/', authMiddleware, async (req, res) => {
       [libraryId, req.user.id]
     );
     if (!membership.length) return res.status(403).json({ code: 403, message: '无权操作' });
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [existingRows] = await connection.query(
+        'SELECT id, stock_amount, unit, description, is_deleted FROM reagents WHERE library_id = ? AND name = ? FOR UPDATE',
+        [libraryId, name]
+      );
 
-    const id = 'reag_' + Date.now();
-    await pool.query(
-      `INSERT INTO reagents (id, name, description, unit, stock_amount, created_by, library_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [
-        id,
-        name,
-        description || '',
-        unit || '',
-        stockAmount || 0,
-        req.user.id,
-        libraryId
-      ]
-    );
+      if (existingRows.length > 0) {
+        const reagent = existingRows[0];
+        const beforeStock = reagent.is_deleted ? 0 : Number(reagent.stock_amount || 0);
+        const addStock = Number(stockAmount) || 0;
+        const afterStock = beforeStock + addStock;
+        const updateSql = reagent.is_deleted
+          ? 'UPDATE reagents SET stock_amount = ?, unit = ?, description = ?, is_deleted = 0, deleted_at = NULL WHERE id = ?'
+          : 'UPDATE reagents SET stock_amount = ?, unit = ?, description = ? WHERE id = ?';
+        await connection.query(
+          updateSql,
+          [
+            afterStock,
+            unit || reagent.unit || '',
+            description || reagent.description || '',
+            reagent.id
+          ]
+        );
 
-    const actionId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    await pool.query(
-      `INSERT INTO reagent_actions
-       (id, library_id, reagent_id, action, amount, unit, before_stock, after_stock, user_id, note, source)
-       VALUES (?, ?, ?, 'create', ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        actionId,
-        libraryId,
-        id,
-        stockAmount || 0,
-        unit || '',
-        0,
-        stockAmount || 0,
-        req.user.id,
-        '创建试剂',
-        'manual'
-      ]
-    );
-    res.json({ code: 0, message: '创建成功', data: { id } });
+        const actionId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        await connection.query(
+          `INSERT INTO reagent_actions
+           (id, library_id, reagent_id, action, amount, unit, before_stock, after_stock, user_id, note, source)
+           VALUES (?, ?, ?, 'restock', ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            actionId,
+            libraryId,
+            reagent.id,
+            addStock,
+            unit || reagent.unit || '',
+            beforeStock,
+            afterStock,
+            req.user.id,
+            reagent.is_deleted ? '恢复试剂' : '重复试剂自动入库',
+            'manual'
+          ]
+        );
+
+        await connection.commit();
+        return res.json({ code: 0, message: '已入库', data: { id: reagent.id } });
+      }
+
+      const id = 'reag_' + Date.now();
+      await connection.query(
+        `INSERT INTO reagents (id, name, description, unit, stock_amount, created_by, library_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          name,
+          description || '',
+          unit || '',
+          stockAmount || 0,
+          req.user.id,
+          libraryId
+        ]
+      );
+
+      const actionId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await connection.query(
+        `INSERT INTO reagent_actions
+         (id, library_id, reagent_id, action, amount, unit, before_stock, after_stock, user_id, note, source)
+         VALUES (?, ?, ?, 'create', ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          actionId,
+          libraryId,
+          id,
+          stockAmount || 0,
+          unit || '',
+          0,
+          stockAmount || 0,
+          req.user.id,
+          '创建试剂',
+          'manual'
+        ]
+      );
+      await connection.commit();
+      res.json({ code: 0, message: '创建成功', data: { id } });
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
   } catch (err) {
     console.error('创建试剂失败:', err);
     res.status(500).json({ code: 500, message: '创建试剂失败' });
@@ -332,17 +394,20 @@ router.post('/import', authMiddleware, upload.single('file'), async (req, res) =
         }
 
         const [existing] = await connection.query(
-          'SELECT id, stock_amount, unit, description FROM reagents WHERE library_id = ? AND name = ? FOR UPDATE',
+          'SELECT id, stock_amount, unit, description, is_deleted FROM reagents WHERE library_id = ? AND name = ? FOR UPDATE',
           [libraryId, name]
         );
 
         if (existing.length > 0) {
           const reagent = existing[0];
-          const beforeStock = Number(reagent.stock_amount || 0);
+          const beforeStock = reagent.is_deleted ? 0 : Number(reagent.stock_amount || 0);
           const afterStock = beforeStock + amount;
 
+          const updateSql = reagent.is_deleted
+            ? 'UPDATE reagents SET stock_amount = ?, unit = ?, description = ?, is_deleted = 0, deleted_at = NULL WHERE id = ?'
+            : 'UPDATE reagents SET stock_amount = ?, unit = ?, description = ? WHERE id = ?';
           await connection.query(
-            `UPDATE reagents SET stock_amount = ?, unit = ?, description = ? WHERE id = ?`,
+            updateSql,
             [
               afterStock,
               unit || reagent.unit || '',
@@ -365,7 +430,7 @@ router.post('/import', authMiddleware, upload.single('file'), async (req, res) =
               beforeStock,
               afterStock,
               req.user.id,
-              '批量导入',
+              reagent.is_deleted ? '恢复试剂' : '批量导入',
               'import'
             ]
           );
@@ -439,40 +504,105 @@ router.post('/import', authMiddleware, upload.single('file'), async (req, res) =
 
 /** 获取试剂操作记录 */
 router.get('/actions', authMiddleware, async (req, res) => {
-  const {
-    libraryId,
-    reagentId,
-    experimentId,
-    action,
-    startDate,
-    endDate,
-    page = 1,
-    pageSize = 20
-  } = req.query;
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Surrogate-Control', 'no-store');
 
-  if (!libraryId) {
-    return res.status(400).json({ code: 400, message: '请选择试剂库' });
-  }
+  const libraryId = req.query.libraryId || req.query.library_id;
+  const reagentId = req.query.reagentId || req.query.reagent_id;
+  const experimentId = req.query.experimentId || req.query.experiment_id;
+  const keyword = normalizeQueryValue(req.query.keyword || req.query.search || '');
+  const reagentName = normalizeQueryValue(req.query.reagentName || req.query.reagent_name || '');
+  const experimentName = normalizeQueryValue(req.query.experimentName || req.query.experiment_name || '');
+  const action = normalizeQueryValue(req.query.action);
+  const startDate = req.query.startDate || req.query.start_date;
+  const endDate = req.query.endDate || req.query.end_date;
+  const page = req.query.page || req.query.page_index || 1;
+  const pageSize = req.query.pageSize || req.query.page_size || 20;
+
+  // ✅ 调试日志
+  // console.log('========== /actions 筛选参数 ==========');
+  // console.log('libraryId:', libraryId);
+  // console.log('reagentName:', reagentName);
+  // console.log('experimentName:', experimentName);
+  // console.log('action:', action);
 
   try {
-    const hasAccess = await ensureLibraryAccess(libraryId, req.user.id);
-    if (!hasAccess) return res.status(403).json({ code: 403, message: '无权查看该试剂库' });
+    const pageNumber = Math.max(1, Number(page) || 1);
+    const pageSizeNumber = Math.max(1, Number(pageSize) || 20);
+    let whereSql = '';
+    const params = [];
 
-    let whereSql = 'WHERE ra.library_id = ?';
-    const params = [libraryId];
+    if (libraryId) {
+      const hasAccess = await ensureLibraryAccess(libraryId, req.user.id);
+      if (!hasAccess) return res.status(403).json({ code: 403, message: '无权查看该试剂库' });
+      whereSql = 'WHERE ra.library_id = ?';
+      params.push(libraryId);
+    } else {
+      const [libraryRows] = await pool.query(
+        'SELECT library_id FROM reagent_library_members WHERE user_id = ?',
+        [req.user.id]
+      );
+      const libraryIds = libraryRows.map(r => r.library_id);
+      if (libraryIds.length === 0) {
+        return res.json({
+          code: 0,
+          data: [],
+          pagination: { page: pageNumber, pageSize: pageSizeNumber, total: 0 }
+        });
+      }
+      whereSql = `WHERE ra.library_id IN (${libraryIds.map(() => '?').join(',')})`;
+      params.push(...libraryIds);
+    }
 
     if (reagentId) {
       whereSql += ' AND ra.reagent_id = ?';
       params.push(reagentId);
     }
     if (experimentId) {
-      whereSql += ' AND ra.experiment_id = ?';
-      params.push(experimentId);
+      whereSql += ' AND (ra.experiment_id = ? OR rm.experiment_id = ?)';
+      params.push(experimentId, experimentId);
     }
     if (action) {
       whereSql += ' AND ra.action = ?';
       params.push(action);
     }
+
+    // ✅ 核心修复：用子查询代替 LEFT JOIN 过滤
+    if (reagentName) {
+      whereSql += ' AND ra.reagent_id IN (SELECT id FROM reagents WHERE name LIKE ? AND is_deleted = 0)';
+      params.push(`%${reagentName}%`);
+      console.log('添加 reagentName 筛选:', reagentName);
+    }
+
+    if (experimentName) {
+      whereSql += ` AND (
+        ra.experiment_id IN (SELECT id FROM experiments WHERE name LIKE ?)
+        OR ra.reminder_id IN (
+          SELECT rm2.id FROM reminders rm2
+          LEFT JOIN experiments e3 ON rm2.experiment_id = e3.id
+          WHERE e3.name LIKE ?
+        )
+      )`;
+      params.push(`%${experimentName}%`, `%${experimentName}%`);
+      console.log('添加 experimentName 筛选:', experimentName);
+    }
+
+    if (keyword) {
+      whereSql += ` AND (
+        r.name LIKE ? OR
+        rl.name LIKE ? OR
+        u.nickname LIKE ? OR
+        ra.note LIKE ? OR
+        ra.step_name LIKE ? OR
+        e.name LIKE ? OR
+        e2.name LIKE ?
+      )`;
+      const like = `%${keyword}%`;
+      params.push(like, like, like, like, like, like, like);
+    }
+
     if (startDate) {
       whereSql += ' AND ra.created_at >= ?';
       params.push(`${startDate} 00:00:00`);
@@ -482,21 +612,36 @@ router.get('/actions', authMiddleware, async (req, res) => {
       params.push(`${endDate} 23:59:59`);
     }
 
-    const offset = (Number(page) - 1) * Number(pageSize);
+    const offset = (pageNumber - 1) * pageSizeNumber;
+    const baseSql = `
+      FROM reagent_actions ra
+      LEFT JOIN reagents r ON ra.reagent_id = r.id
+      LEFT JOIN reagent_libraries rl ON ra.library_id = rl.id
+      LEFT JOIN users u ON ra.user_id = u.id
+      LEFT JOIN reminders rm ON ra.reminder_id = rm.id
+      LEFT JOIN experiments e ON ra.experiment_id = e.id
+      LEFT JOIN experiments e2 ON rm.experiment_id = e2.id
+      ${whereSql}
+    `;
+
+    // ✅ 调试：打印最终 SQL
+    console.log('最终 WHERE 条件:', whereSql);
+    console.log('参数:', params);
+
     const [rows] = await pool.query(
-      `SELECT ra.*, r.name AS reagent_name, rl.name AS library_name, u.nickname AS user_name
-       FROM reagent_actions ra
-       LEFT JOIN reagents r ON ra.reagent_id = r.id
-       LEFT JOIN reagent_libraries rl ON ra.library_id = rl.id
-       LEFT JOIN users u ON ra.user_id = u.id
-       ${whereSql}
+      `SELECT ra.*, r.name AS reagent_name, rl.name AS library_name, u.nickname AS user_name,
+              COALESCE(ra.experiment_id, rm.experiment_id) AS resolved_experiment_id,
+              COALESCE(e.name, e2.name) AS resolved_experiment_name
+       ${baseSql}
        ORDER BY ra.created_at DESC
        LIMIT ? OFFSET ?`,
-      params.concat([Number(pageSize), offset])
+      params.concat([pageSizeNumber, offset])
     );
 
+    console.log('查询结果数量:', rows.length);
+
     const [countRows] = await pool.query(
-      `SELECT COUNT(1) AS total FROM reagent_actions ra ${whereSql}`,
+      `SELECT COUNT(1) AS total ${baseSql}`,
       params
     );
 
@@ -513,7 +658,8 @@ router.get('/actions', authMiddleware, async (req, res) => {
         unit: r.unit,
         beforeStock: r.before_stock,
         afterStock: r.after_stock,
-        experimentId: r.experiment_id,
+        experimentId: r.resolved_experiment_id || r.experiment_id,
+        experimentName: r.resolved_experiment_name || '',
         stepIndex: r.step_index,
         stepName: r.step_name,
         userId: r.user_id,
@@ -523,8 +669,8 @@ router.get('/actions', authMiddleware, async (req, res) => {
         createdAt: formatDateTimeLocal(r.created_at)
       })),
       pagination: {
-        page: Number(page),
-        pageSize: Number(pageSize),
+        page: pageNumber,
+        pageSize: pageSizeNumber,
         total: countRows[0]?.total || 0
       }
     });
@@ -536,7 +682,15 @@ router.get('/actions', authMiddleware, async (req, res) => {
 
 /** 导出试剂操作记录 */
 router.get('/actions/export', authMiddleware, async (req, res) => {
-  const { libraryId, reagentId, experimentId, action, startDate, endDate } = req.query;
+  const libraryId = req.query.libraryId || req.query.library_id;
+  const reagentId = req.query.reagentId || req.query.reagent_id;
+  const experimentId = req.query.experimentId || req.query.experiment_id;
+  const keyword = normalizeQueryValue(req.query.keyword || req.query.search || '');
+  const reagentName = normalizeQueryValue(req.query.reagentName || req.query.reagent_name || '');
+  const experimentName = normalizeQueryValue(req.query.experimentName || req.query.experiment_name || '');
+  const action = normalizeQueryValue(req.query.action);
+  const startDate = req.query.startDate || req.query.start_date;
+  const endDate = req.query.endDate || req.query.end_date;
 
   if (!libraryId) {
     return res.status(400).json({ code: 400, message: '请选择试剂库' });
@@ -554,12 +708,40 @@ router.get('/actions/export', authMiddleware, async (req, res) => {
       params.push(reagentId);
     }
     if (experimentId) {
-      whereSql += ' AND ra.experiment_id = ?';
-      params.push(experimentId);
+      whereSql += ' AND (ra.experiment_id = ? OR rm.experiment_id = ?)';
+      params.push(experimentId, experimentId);
     }
     if (action) {
       whereSql += ' AND ra.action = ?';
       params.push(action);
+    }
+    if (keyword) {
+      whereSql += ` AND (
+        r.name LIKE ? OR
+        rl.name LIKE ? OR
+        u.nickname LIKE ? OR
+        ra.note LIKE ? OR
+        ra.step_name LIKE ? OR
+        e.name LIKE ? OR
+        e2.name LIKE ?
+      )`;
+      const like = `%${keyword}%`;
+      params.push(like, like, like, like, like, like, like);
+    }
+    if (reagentName) {
+      whereSql += ' AND ra.reagent_id IN (SELECT id FROM reagents WHERE name LIKE ?)';
+      params.push(`%${reagentName}%`);
+    }
+    if (experimentName) {
+      whereSql += ` AND (
+    ra.experiment_id IN (SELECT id FROM experiments WHERE name LIKE ?)
+    OR ra.reminder_id IN (
+      SELECT rm2.id FROM reminders rm2
+      LEFT JOIN experiments e3 ON rm2.experiment_id = e3.id
+      WHERE e3.name LIKE ?
+    )
+  )`;
+  params.push(`%${experimentName}%`, `%${experimentName}%`);
     }
     if (startDate) {
       whereSql += ' AND ra.created_at >= ?';
@@ -570,13 +752,22 @@ router.get('/actions/export', authMiddleware, async (req, res) => {
       params.push(`${endDate} 23:59:59`);
     }
 
+    const baseSql = `
+      FROM reagent_actions ra
+      LEFT JOIN reagents r ON ra.reagent_id = r.id
+      LEFT JOIN reagent_libraries rl ON ra.library_id = rl.id
+      LEFT JOIN users u ON ra.user_id = u.id
+      LEFT JOIN reminders rm ON ra.reminder_id = rm.id
+      LEFT JOIN experiments e ON ra.experiment_id = e.id
+      LEFT JOIN experiments e2 ON rm.experiment_id = e2.id
+      ${whereSql}
+    `;
+
     const [rows] = await pool.query(
-      `SELECT ra.*, r.name AS reagent_name, rl.name AS library_name, u.nickname AS user_name
-       FROM reagent_actions ra
-       LEFT JOIN reagents r ON ra.reagent_id = r.id
-       LEFT JOIN reagent_libraries rl ON ra.library_id = rl.id
-       LEFT JOIN users u ON ra.user_id = u.id
-       ${whereSql}
+      `SELECT ra.*, r.name AS reagent_name, rl.name AS library_name, u.nickname AS user_name,
+              COALESCE(ra.experiment_id, rm.experiment_id) AS resolved_experiment_id,
+              COALESCE(e.name, e2.name) AS resolved_experiment_name
+       ${baseSql}
        ORDER BY ra.created_at DESC`,
       params
     );
@@ -594,13 +785,13 @@ router.get('/actions/export', authMiddleware, async (req, res) => {
         r.unit || '',
         r.before_stock,
         r.after_stock,
-        r.experiment_id || '',
+        r.resolved_experiment_id || r.experiment_id || '',
         r.step_name || (r.step_index !== null && r.step_index !== undefined ? `步骤${r.step_index}` : ''),
         r.user_name || '',
         r.note || '',
         r.source || '',
         formatDateTimeLocal(r.created_at),
-        r.experiment_name || '无关联实验'
+        r.resolved_experiment_name || '无关联实验'
       ]);
     });
 
@@ -618,7 +809,7 @@ router.get('/actions/export', authMiddleware, async (req, res) => {
 /** 获取试剂详情 */
 router.get('/:id', authMiddleware, async (req, res) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM reagents WHERE id = ?', [req.params.id]);
+    const [rows] = await pool.query('SELECT * FROM reagents WHERE id = ? AND is_deleted = 0', [req.params.id]);
     if (!rows.length) {
       return res.status(404).json({ code: 404, message: '试剂不存在' });
     }
@@ -672,16 +863,53 @@ router.put('/:id', authMiddleware, async (req, res) => {
 
 /** 删除试剂 */
 router.delete('/:id', authMiddleware, async (req, res) => {
+  const connection = await pool.getConnection();
   try {
     // 全局试剂库，废除了仅限创建人删除的限制：任何人都可以删减试剂
-    await pool.query(
-      'DELETE FROM reagents WHERE id = ?',
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      'SELECT id, name, unit, stock_amount, library_id, is_deleted FROM reagents WHERE id = ? FOR UPDATE',
       [req.params.id]
     );
+    if (!rows.length || rows[0].is_deleted) {
+      await connection.rollback();
+      return res.status(404).json({ code: 404, message: '试剂不存在' });
+    }
+
+    const reagent = rows[0];
+    const beforeStock = Number(reagent.stock_amount || 0);
+    await connection.query(
+      'UPDATE reagents SET is_deleted = 1, deleted_at = NOW(), stock_amount = 0 WHERE id = ?',
+      [req.params.id]
+    );
+
+    const actionId = `act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await connection.query(
+      `INSERT INTO reagent_actions
+       (id, library_id, reagent_id, action, amount, unit, before_stock, after_stock, user_id, note, source)
+       VALUES (?, ?, ?, 'adjust', ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        actionId,
+        reagent.library_id,
+        reagent.id,
+        0,
+        reagent.unit || '',
+        beforeStock,
+        0,
+        req.user.id,
+        `删除试剂:${reagent.name}`,
+        'manual'
+      ]
+    );
+
+    await connection.commit();
     res.json({ code: 0, message: '删除成功' });
   } catch (err) {
+    await connection.rollback();
     console.error('删除试剂失败:', err);
     res.status(500).json({ code: 500, message: '删除试剂失败' });
+  } finally {
+    connection.release();
   }
 });
 
